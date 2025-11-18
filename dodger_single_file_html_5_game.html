@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dodger — Simple HTML5 Canvas Game</title>
+  <style>
+    :root{
+      --bg:#0b1020;
+      --card:#0f1724;
+      --accent:#7c3aed;
+      --muted:#94a3b8;
+      color-scheme: dark;
+    }
+    html,body{height:100%;margin:0;font-family:Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial}
+    body{background:linear-gradient(180deg,var(--bg),#071028);display:flex;align-items:center;justify-content:center;padding:24px}
+    .wrap{width:980px;max-width:100%;background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);border-radius:16px;box-shadow:0 8px 30px rgba(2,6,23,0.6);overflow:hidden}
+    header{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;background:rgba(255,255,255,0.02)}
+    h1{font-size:18px;margin:0;color:#e6eef8}
+    .meta{color:var(--muted);font-size:13px}
+    .game-area{display:flex;gap:16px;padding:16px}
+    .canvas-wrap{background:linear-gradient(180deg,#071028, #071022);border-radius:12px;padding:12px;flex:1}
+    canvas{display:block;border-radius:8px;background:linear-gradient(180deg,#061226 0%, #02101a 100%);width:100%;height:600px}
+    .panel{width:260px;min-width:180px;color:var(--muted)}
+    .panel .box{background:rgba(255,255,255,0.02);padding:12px;border-radius:10px;margin-bottom:12px}
+    .controls{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    button{background:var(--card);color:#e6eef8;border:0;padding:8px 10px;border-radius:8px;cursor:pointer}
+    .big{font-size:20px;font-weight:600}
+    footer{padding:10px 16px;color:var(--muted);font-size:13px}
+    @media(max-width:860px){.game-area{flex-direction:column}.panel{width:100%}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Dodger</h1>
+        <div class="meta">Move, dodge, and survive — use arrows or A/D. Press Space to shoot.</div>
+      </div>
+      <div class="meta">Keyboard & Mobile friendly</div>
+    </header>
+
+    <div class="game-area">
+      <div class="canvas-wrap">
+        <canvas id="game"></canvas>
+      </div>
+
+      <aside class="panel">
+        <div class="box">
+          <div class="big" id="score">Score: 0</div>
+          <div id="lives">Lives: 3</div>
+          <div id="level">Level: 1</div>
+        </div>
+
+        <div class="box">
+          <div style="margin-bottom:8px">Controls</div>
+          <div class="controls">
+            <div>← / A</div><div>Move left</div>
+            <div>→ / D</div><div>Move right</div>
+            <div>Space</div><div>Shoot</div>
+            <div>P</div><div>Pause</div>
+          </div>
+        </div>
+
+        <div class="box">
+          <button id="start">Start / Restart</button>
+          <button id="pause">Pause</button>
+        </div>
+
+        <div class="box">
+          <div style="font-size:13px">Tips</div>
+          <ul style="margin:8px 0 0 18px;color:var(--muted)">
+            <li>Survive longer to increase level and difficulty</li>
+            <li>Shooting gives small score but dodging gives bigger bonuses</li>
+            <li>Tap left/right on mobile canvas to move; tap top to shoot</li>
+          </ul>
+        </div>
+      </aside>
+    </div>
+
+    <footer>
+      Built with plain HTML/CSS/JS — save as <code>index.html</code> and open in a modern browser.
+    </footer>
+  </div>
+
+  <script>
+  // Simple Dodger game
+  (function(){
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    let W = 960, H = 600;
+    function resize(){
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.max(320, Math.floor(rect.width));
+      canvas.height = Math.max(300, Math.floor(rect.height));
+      W = canvas.width; H = canvas.height;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Game state
+    let state = 'menu'; // playing, paused, over
+    let score = 0, lives = 3, level = 1;
+
+    // Player
+    const player = {w:48,h:24,x:0,y:0,spd:400, bullets:[], canShoot:true, shootTimer:0};
+
+    // Enemies (falling obstacles)
+    let enemies = [];
+    const settings = {spawnRate:0.9, lastSpawn:0, spawnInterval:0.9, gravity:140, enemySpeed:80};
+
+    // Timing
+    let last = performance.now();
+
+    // Input
+    const input = {left:false,right:false,shoot:false};
+    window.addEventListener('keydown', e=>{
+      if(e.key==='ArrowLeft' || e.key==='a' || e.key==='A') input.left = true;
+      if(e.key==='ArrowRight' || e.key==='d' || e.key==='D') input.right = true;
+      if(e.code==='Space') input.shoot = true;
+      if(e.key==='p' || e.key==='P'){ togglePause(); }
+      if(e.key==='Enter' && state!=='playing'){ startGame(); }
+    });
+    window.addEventListener('keyup', e=>{
+      if(e.key==='ArrowLeft' || e.key==='a' || e.key==='A') input.left = false;
+      if(e.key==='ArrowRight' || e.key==='d' || e.key==='D') input.right = false;
+      if(e.code==='Space') input.shoot = false;
+    });
+
+    // Mobile controls: touch to move or shoot
+    canvas.addEventListener('touchstart', e=>{ e.preventDefault(); handleTouch(e);}, {passive:false});
+    canvas.addEventListener('touchmove', e=>{ e.preventDefault(); handleTouch(e);}, {passive:false});
+    function handleTouch(e){
+      const t = e.touches[0];
+      if(!t) return;
+      const r = canvas.getBoundingClientRect();
+      const x = t.clientX - r.left;
+      const y = t.clientY - r.top;
+      // Left third = move left, right third = move right, top area = shoot
+      if(y < r.height * 0.35) { input.shoot = true; }
+      else { input.shoot = false; }
+      if(x < r.width/3) { input.left = true; input.right = false; }
+      else if(x > r.width*2/3) { input.right = true; input.left = false; }
+      else { input.left = input.right = false; }
+    }
+    canvas.addEventListener('touchend', e=>{ input.left=false; input.right=false; input.shoot=false; });
+
+    // UI buttons
+    document.getElementById('start').addEventListener('click', startGame);
+    document.getElementById('pause').addEventListener('click', togglePause);
+
+    function startGame(){
+      score = 0; lives = 3; level = 1; enemies=[]; player.bullets=[]; state='playing'; settings.spawnInterval = 0.9; settings.enemySpeed = 80; last = performance.now();
+      // place player
+      player.w = Math.max(36, W * 0.05);
+      player.h = Math.max(18, player.w * 0.5);
+      player.x = (W - player.w)/2;
+      player.y = H - player.h - 12;
+    }
+    function togglePause(){ if(state==='playing'){ state='paused'; } else if(state==='paused'){ state='playing'; last = performance.now(); }
+    }
+
+    function spawnEnemy(){
+      const size = 18 + Math.random()*46;
+      const x = Math.random() * (W - size);
+      enemies.push({x, y:-size, w:size, h:size, vy: settings.enemySpeed + Math.random()*50});
+    }
+
+    function update(dt){
+      if(state !== 'playing') return;
+      // Difficulty scales with score
+      level = 1 + Math.floor(score / 100);
+      // spawn rate
+      settings.spawnInterval = Math.max(0.22, 0.9 - (level-1)*0.06);
+      settings.enemySpeed = 80 + (level-1)*20;
+
+      // spawn logic
+      settings.lastSpawn += dt;
+      if(settings.lastSpawn > settings.spawnInterval){ settings.lastSpawn = 0; spawnEnemy(); }
+
+      // player movement
+      if(input.left) player.x -= player.spd * dt;
+      if(input.right) player.x += player.spd * dt;
+      if(player.x < 8) player.x = 8;
+      if(player.x + player.w > W-8) player.x = W - player.w - 8;
+
+      // shooting
+      player.shootTimer -= dt;
+      if(input.shoot && player.shootTimer <= 0){
+        player.shootTimer = 0.25; // bullets per second
+        player.bullets.push({x: player.x + player.w/2 -4, y: player.y - 8, w:8, h:12, vy: -520});
+      }
+
+      // bullets
+      for(let i=player.bullets.length-1;i>=0;i--){
+        const b = player.bullets[i]; b.y += b.vy * dt;
+        if(b.y + b.h < 0) player.bullets.splice(i,1);
+      }
+
+      // enemies
+      for(let i=enemies.length-1;i>=0;i--){
+        const e = enemies[i]; e.y += e.vy * dt;
+        // collision with player
+        if(rectsOverlap(e, player)){
+          enemies.splice(i,1);
+          loseLife();
+          continue;
+        }
+        // collision with bullets
+        for(let j=player.bullets.length-1;j>=0;j--){
+          const b = player.bullets[j];
+          if(rectsOverlap(e,b)){
+            // destroy enemy, remove bullet
+            enemies.splice(i,1); player.bullets.splice(j,1);
+            score += Math.round(10 + e.w/4 + level*2);
+            break;
+          }
+        }
+        if(e.y > H + 40){
+          // enemy passed player — reward dodge
+          enemies.splice(i,1);
+          score += 5 + Math.floor(level*0.6);
+        }
+      }
+
+      // scoring over time
+      score += Math.floor(dt * 3);
+
+      document.getElementById('score').textContent = 'Score: ' + Math.max(0, Math.floor(score));
+      document.getElementById('lives').textContent = 'Lives: ' + lives;
+      document.getElementById('level').textContent = 'Level: ' + level;
+
+      if(lives <= 0) { state='over'; }
+    }
+
+    function loseLife(){ lives -= 1; }
+
+    function rectsOverlap(a,b){
+      return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h);
+    }
+
+    function draw(){
+      // background
+      ctx.clearRect(0,0,W,H);
+      // starfield
+      drawStars();
+
+      // enemies
+      for(const e of enemies){
+        drawEnemy(e);
+      }
+      // bullets
+      for(const b of player.bullets){
+        ctx.fillStyle = '#7dd3fc'; ctx.fillRect(b.x, b.y, b.w, b.h);
+      }
+      // player
+      drawPlayer(player);
+
+      // HUD
+      if(state==='paused'){
+        ctx.fillStyle = 'rgba(4,7,18,0.6)'; ctx.fillRect(W/2 - 140, H/2 - 60, 280, 120);
+        ctx.fillStyle = '#e6eef8'; ctx.font = 'bold 20px Inter, system-ui'; ctx.textAlign='center'; ctx.fillText('Paused', W/2, H/2 - 8);
+        ctx.font = '14px Inter, system-ui'; ctx.fillText('Press P to resume', W/2, H/2 + 18);
+      }
+      if(state==='menu'){
+        ctx.fillStyle = 'rgba(3,6,12,0.6)'; ctx.fillRect(W/2 - 180, H/2 - 90, 360, 180);
+        ctx.fillStyle = '#e6eef8'; ctx.font='22px Inter, system-ui'; ctx.textAlign='center'; ctx.fillText('Dodger', W/2, H/2 - 30);
+        ctx.font='14px Inter, system-ui'; ctx.fillText('Avoid falling obstacles. Use ← → or A/D. Space to shoot.', W/2, H/2);
+        ctx.fillText('Click Start or press Enter to play', W/2, H/2 + 30);
+      }
+      if(state==='over'){
+        ctx.fillStyle = 'rgba(6,4,8,0.6)'; ctx.fillRect(W/2 - 200, H/2 - 90, 400, 200);
+        ctx.fillStyle = '#fffb'; ctx.font='bold 26px Inter, system-ui'; ctx.textAlign='center'; ctx.fillText('Game Over', W/2, H/2 - 20);
+        ctx.font='16px Inter, system-ui'; ctx.fillText('Score: ' + Math.max(0, Math.floor(score)), W/2, H/2 + 6);
+        ctx.font='13px Inter, system-ui'; ctx.fillText('Click Start to try again', W/2, H/2 + 40);
+      }
+    }
+
+    // draw helpers
+    let starCache = null;
+    function drawStars(){
+      if(!starCache){
+        starCache = [];
+        for(let i=0;i<120;i++){ starCache.push({x:Math.random(), y:Math.random(), s:Math.random()*1.4}); }
+      }
+      ctx.fillStyle = '#051226'; ctx.fillRect(0,0,W,H);
+      for(const s of starCache){ ctx.fillStyle = 'rgba(165, 180, 252,'+ (0.2 + s.s*0.6) +')'; ctx.fillRect(s.x*W, s.y*H, s.s, s.s); }
+    }
+    function drawEnemy(e){
+      const grd = ctx.createLinearGradient(e.x, e.y, e.x+e.w, e.y+e.h);
+      grd.addColorStop(0, '#fb7185'); grd.addColorStop(1, '#f97316');
+      ctx.fillStyle = grd; ctx.fillRect(e.x, e.y, e.w, e.h);
+      // highlight
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.strokeRect(e.x+1, e.y+1, e.w-2, e.h-2);
+    }
+    function drawPlayer(p){
+      // body
+      ctx.fillStyle = '#7c3aed'; ctx.beginPath(); ctx.moveTo(p.x, p.y + p.h); ctx.lineTo(p.x + p.w/2, p.y); ctx.lineTo(p.x + p.w, p.y + p.h); ctx.closePath(); ctx.fill();
+      // cockpit
+      ctx.fillStyle = '#e6eef8'; ctx.fillRect(p.x + p.w/2 - 8, p.y + p.h*0.2, 16, p.h*0.5);
+    }
+
+    // animation loop
+    function loop(now){
+      const dt = Math.min(0.05, (now - last)/1000);
+      last = now;
+      resize();
+      update(dt);
+      draw();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    // initial menu state
+    state='menu';
+  })();
+  </script>
+</body>
+</html>
